@@ -12,23 +12,55 @@
 # ]
 
 
+# from django.urls import path, include
+# from rest_framework.routers import DefaultRouter
+
+
+
+
+
+
+
+
+
+    
+
+
+
+# docpro/urls.py  (app-level)
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
-from .views import FolderViewSet
-from .views import RegisterDBByClientAPIView, FolderViewSet,PersonalFileViewSet
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
+from .views import RegisterDBByClientAPIView
+
+
+
+
+from .views import (
+    FileConfigViewSet,
+    FolderViewSet,
+    FileViewSet,
+    FileShareViewSet,
+    AuditLogViewSet,
+)
+
+app_name = "docpro"
 
 router = DefaultRouter()
-router.register(r'folders', FolderViewSet, basename='folder'),
-router.register(r'personal-files', PersonalFileViewSet, basename='personalfile')
-router.register(r'files', PersonalFileViewSet, basename='file')
-router.register(r'common-files', PersonalFileViewSet, basename='commonfile')
-router.register(r'shared-files', PersonalFileViewSet, basename='SharedFile')
 
 
+router.register(r'file-config', FileConfigViewSet, basename='file-config')
+router.register(r'folders', FolderViewSet, basename='folders')
+router.register(r'files', FileViewSet, basename='files')
+router.register(r'shares', FileShareViewSet, basename='shares')
+router.register(r'audit-logs', AuditLogViewSet, basename='audit-logs')
 
 urlpatterns = [
-    path('register/', RegisterDBByClientAPIView.as_view(), name='register_db_by_client'),
-    path('', include(router.urls)),   # ✅ all folder routes
-    #path('api/', include('Myapp.urls')),
+    path('', include(router.urls)),
+    path('register-db/', RegisterDBByClientAPIView.as_view(), name='register_db_by_client'),
+    path('api/token/', TokenObtainPairView.as_view(), name='token_obtain_pair'),
+    path('api/token/refresh/', TokenRefreshView.as_view(), name='token_refresh'),
+    
+
 ]
 

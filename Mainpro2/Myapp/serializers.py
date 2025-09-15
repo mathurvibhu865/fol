@@ -1,14 +1,10 @@
 from rest_framework import serializers
-from rest_framework.validators import UniqueTogetherValidator, UniqueValidator
+from rest_framework.validators import UniqueValidator, UniqueTogetherValidator
 
-from rest_framework import serializers
-from .models import Folder, PersonalFile, File, CommonFile, SharedFile
-
+from .models import FileMime, FileConfig, Folder, File, FileShare, AuditLog
 
 
-from .utils import resolve_name  
-
-
+# ---------- Base alias-aware serializer ----------
 
 class AliasContextMixin:
     @property
@@ -23,70 +19,125 @@ class AliasModelSerializer(AliasContextMixin, serializers.ModelSerializer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-        # Serializer-level unique validators
+        # Make all unique validators hit the right DB alias
         for v in self.validators:
-            if isinstance(v, (UniqueTogetherValidator, UniqueValidator)) and getattr(v, "queryset", None) is not None:
+            if isinstance(v, (UniqueTogetherValidator, UniqueValidator)) and getattr(v, "queryset", None):
                 v.queryset = v.queryset.using(self.alias)
 
         # Field-level unique validators
         for field in self.fields.values():
             for val in getattr(field, "validators", []):
-                if isinstance(val, UniqueValidator) and getattr(val, "queryset", None) is not None:
+                if isinstance(val, UniqueValidator) and getattr(val, "queryset", None):
                     val.queryset = val.queryset.using(self.alias)
 
+    # Ensure create/save uses the alias DB
+    def create(self, validated_data):
+        model_cls = self.Meta.model
+        obj = model_cls(**validated_data)
+        obj.save(using=self.alias)
+        return obj
+
+    # Ensure updates save to the alias DB
+    def update(self, instance, validated_data):
+        for attr, value in validated_data.items():
+            setattr(instance, attr, value)
+        instance.save(using=self.alias)
+        return instance
+
+
+# ---------- FileConfig ----------
+
+class FileConfigSerializer(AliasModelSerializer):
+    class Meta:
+        model = FileConfig
+        fields = "__all__"
+
+
+# ---------- Folder ----------
 
 class FolderSerializer(AliasModelSerializer):
     class Meta:
         model = Folder
         fields = "__all__"
-    
-    def create(self, validated_data):
-        obj = Folder(**validated_data)
-        obj.full_clean()
-        obj.save(using=self.alias)
-        return obj
 
-class PersonalFileSerializer(AliasModelSerializer):
-    class Meta:
-        model = PersonalFile
-        fields = "__all__"
 
-    def create(self, validated_data):
-        obj = PersonalFile(**validated_data)
-        obj.full_clean() 
-        obj.save(using=self.alias)  # keep this so it saves to the right DB alias
-        return obj
-    
+# ---------- File ----------
+
+# class FileSerializer(AliasModelSerializer):
+#     # point FK queryset to tenant alias
+#     folder = serializers.PrimaryKeyRelatedField(
+#         queryset=Folder.objects.none(), allow_null=True, required=False
+#     )
+
+#     class Meta:
+#         model = File
+#         fields = "__all__"
+#         read_only_fields = ["uploaded_at"]
+
+#     def __init__(self, *args, **kwargs):
+#         super().__init__(*args, **kwargs)
+#         self.fields["folder"].queryset = Folder.objects.using(self.alias).all()
+
+#     def create(self, validated_data):
+#         # Auto-fill uploader if not provided
+#         if "uploaded_by_id" not in validated_data or validated_data.get("uploaded_by_id") in (None, ""):
+#             user = getattr(self.context.get("request"), "user", None)
+#             validated_data["uploaded_by_id"] = getattr(user, "id", None)
+#         return super().create(validated_data)
+
 class FileSerializer(AliasModelSerializer):
+    folder = serializers.PrimaryKeyRelatedField(
+        queryset=Folder.objects.none(), allow_null=True, required=False
+    )
+    file_url = serializers.SerializerMethodField()
+
     class Meta:
         model = File
         fields = "__all__"
+        read_only_fields = ["uploaded_at", "uploaded_by_id"]
+
+    def get_file_url(self, obj):
+        request = self.context.get("request")
+        if request is None:
+            return None
+        return request.build_absolute_uri(obj.file.url) if obj.file else None
+
+    def __init__(self, *args, **kwargs):   # 👈 FIXED
+        super().__init__(*args, **kwargs)
+        # important: queryset needs alias context
+        self.fields["folder"].queryset = Folder.objects.using(self.alias).all()
 
     def create(self, validated_data):
-        obj = File(**validated_data)
-        obj.full_clean(using=self.alias)
-        obj.save(using=self.alias)
-        return obj
+        user = getattr(self.context.get("request"), "user", None)
+        validated_data["uploaded_by_id"] = getattr(user, "id", None)
+        return super().create(validated_data)
 
 
-class CommonFileSerializer(AliasModelSerializer):
+class FileShareSerializer(AliasModelSerializer):
+    file = serializers.PrimaryKeyRelatedField(queryset=File.objects.none())
+
     class Meta:
-        model = CommonFile
-        fields = "__all__"
+        model = FileShare
+        # fields = "__all__"
+        fields = ['name', 'file', 'folder', 'is_common']
+        read_only_fields = ["shared_at"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["file"].queryset = File.objects.using(self.alias).all()
 
     def create(self, validated_data):
-        obj = CommonFile(**validated_data)
-        obj.full_clean(using=self.alias)
-        obj.save(using=self.alias)
-        return obj
+        # backfill shared_by_id if missing
+        if "shared_by_id" not in validated_data or validated_data.get("shared_by_id") in (None, ""):
+            user = getattr(self.context.get("request"), "user", None)
+            validated_data["shared_by_id"] = getattr(user, "id", None)
+        return super().create(validated_data)
 
-class SharedFileSerializer(AliasModelSerializer):
+
+# ---------- AuditLog (read-only via views) ----------
+
+class AuditLogSerializer(AliasModelSerializer):
     class Meta:
-        model = SharedFile
+        model = AuditLog
         fields = "__all__"
-
-    def create(self, validated_data):
-        obj = SharedFile(**validated_data)
-        obj.full_clean(using=self.alias)
-        obj.save(using=self.alias)
-        return obj
+        read_only_fields = ["timestamp"]
